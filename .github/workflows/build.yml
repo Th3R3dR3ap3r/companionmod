@@ -7,31 +7,43 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   jar:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Unpack the source tree
         run: |
           mkdir -p work
           unzip -q -o companionmod-source.zip -d work
 
-      - name: Apply the code from companionmod-all-code.txt
+      - name: Apply the code from the dumps
         run: |
           python3 - <<'PY'
           import pathlib, re, sys
-          root = pathlib.Path("work/CompanionMod")
-          text = pathlib.Path("companionmod-all-code.txt").read_text(encoding="utf-8")
-          parts = re.split(r"^===== FILE: (.+?) =====[ \t]*$", text, flags=re.M)
-          if len(parts) < 3:
+          root = pathlib.Path("work")
+          total = 0
+          for source in ("companionmod-all-code.txt", "companionmod-fixes.txt"):
+              path = pathlib.Path(source)
+              if not path.exists():
+                  continue
+              parts = re.split(r"^===== FILE: (.+?) =====[ \t]*$",
+                               path.read_text(encoding="utf-8"), flags=re.M)
+              for i in range(1, len(parts), 2):
+                  target = root / parts[i].strip()
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  target.write_text(parts[i + 1].strip("\n") + "\n", encoding="utf-8")
+                  total += 1
+          if total == 0:
               sys.exit("no FILE sections found")
-          for i in range(1, len(parts), 2):
-              target = root / parts[i].strip()
-              target.parent.mkdir(parents=True, exist_ok=True)
-              target.write_text(parts[i + 1].strip("\n") + "\n", encoding="utf-8")
-          print("applied", (len(parts) - 1) // 2, "files")
+          print("applied", total, "files")
           PY
 
       - name: Find the project root
@@ -70,4 +82,5 @@ jobs:
           git config user.email "build@users.noreply.github.com"
           git add -f companionmod-1.0.0.jar
           git commit -m "Build jar [skip ci]" || true
-          git push
+          git pull --rebase --autostash || true
+          git push || echo "push skipped, artifact still available"
