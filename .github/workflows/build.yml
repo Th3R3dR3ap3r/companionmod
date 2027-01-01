@@ -1,38 +1,73 @@
-name: Build mod
+name: build
 
 on:
   push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  build:
+  jar:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v6
+      - name: Unpack the source tree
+        run: |
+          mkdir -p work
+          unzip -q -o companionmod-source.zip -d work
+
+      - name: Apply the code from companionmod-all-code.txt
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+          root = pathlib.Path("work")
+          text = pathlib.Path("companionmod-all-code.txt").read_text(encoding="utf-8")
+          parts = re.split(r"^===== FILE: (.+?) =====[ \t]*$", text, flags=re.M)
+          if len(parts) < 3:
+              sys.exit("no FILE sections found")
+          for i in range(1, len(parts), 2):
+              target = root / parts[i].strip()
+              target.parent.mkdir(parents=True, exist_ok=True)
+              target.write_text(parts[i + 1].strip("\n") + "\n", encoding="utf-8")
+          print("applied", (len(parts) - 1) // 2, "files")
+          PY
+
+      - name: Find the project root
+        id: project
+        run: echo "dir=$(dirname "$(find work -name build.gradle | head -n 1)")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
 
-      # Start from the full project zip, then put any edited files
-      # from the repo's src folder on top of it.
-      - name: Unpack project
-        run: |
-          unzip -q companionmod-source.zip
-          if [ -d src ]; then cp -r src/. CompanionMod/src/; fi
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
 
       - name: Build
-        working-directory: CompanionMod
-        run: sh ./gradlew build --console=plain
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x gradlew
+            ./gradlew --no-daemon build
+          else
+            gradle --no-daemon build
+          fi
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v4
         with:
-          name: companionmod
-          path: CompanionMod/build/libs/*.jar
+          name: companionmod-jar
+          path: ${{ steps.project.outputs.dir }}/build/libs/*.jar
           if-no-files-found: error
+
+      - name: Put the jar in the repo root
+        run: |
+          cp "${{ steps.project.outputs.dir }}"/build/libs/*.jar companionmod-1.0.0.jar
+          git config user.name "build"
+          git config user.email "build@users.noreply.github.com"
+          git add -f companionmod-1.0.0.jar
+          git commit -m "Build jar [skip ci]" || true
+          git push
