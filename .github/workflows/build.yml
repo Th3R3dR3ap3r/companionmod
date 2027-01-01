@@ -22,7 +22,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import pathlib, re, sys
-          root = pathlib.Path("work")
+          root = pathlib.Path("work/CompanionMod")
           text = pathlib.Path("companionmod-all-code.txt").read_text(encoding="utf-8")
           parts = re.split(r"^===== FILE: (.+?) =====[ \t]*$", text, flags=re.M)
           if len(parts) < 3:
