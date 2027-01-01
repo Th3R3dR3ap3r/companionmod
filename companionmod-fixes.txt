@@ -1,0 +1,125 @@
+===== FILE: src/main/java/com/example/companion/PlayerLockHandler.java =====
+package com.example.companion;
+
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import javax.annotation.Nullable;
+import net.minecraft.world.entity.Pose;
+import net.minecraft.world.entity.player.Player;
+import net.minecraftforge.event.TickEvent.PlayerTickEvent;
+import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.common.Mod;
+
+/** Server side of the position lock: holds the player in place, and stands them up again. */
+@Mod.EventBusSubscriber(modid = CompanionMod.MODID)
+public final class PlayerLockHandler {
+    private static final double SEARCH = 4.0;
+    private static final Set<UUID> HELD = new HashSet<>();
+
+    private PlayerLockHandler() {
+    }
+
+    @SubscribeEvent
+    public static void onPlayerTick(PlayerTickEvent.Post event) {
+        Player player = event.player;
+        if (player.level().isClientSide) return;
+
+        CompanionEntity companion = find(player);
+        if (companion == null) {
+            if (HELD.remove(player.getUUID())) player.setPose(Pose.STANDING);
+            return;
+        }
+        HELD.add(player.getUUID());
+        SpicyPose.apply(player, companion, companion.getPosition(), companion.getLockTick(),
+                companion.getClimaxIntensity());
+    }
+
+    @SubscribeEvent
+    public static void onLogout(PlayerEvent.PlayerLoggedOutEvent event) {
+        HELD.remove(event.getEntity().getUUID());
+    }
+
+    /** The nearest companion that is holding this player. */
+    @Nullable
+    private static CompanionEntity find(Player player) {
+        List<CompanionEntity> near = player.level().getEntitiesOfClass(CompanionEntity.class,
+                player.getBoundingBox().inflate(SEARCH),
+                c -> c.isAlive() && c.getState().locksPlayer() && c.getPartnerId() == player.getId());
+        CompanionEntity best = null;
+        double bestDistance = Double.MAX_VALUE;
+        for (CompanionEntity candidate : near) {
+            double distance = candidate.distanceToSqr(player);
+            if (distance < bestDistance) {
+                best = candidate;
+                bestDistance = distance;
+            }
+        }
+        return best;
+    }
+}
+
+
+===== FILE: src/main/java/com/example/companion/client/ClientPlayerLock.java =====
+package com.example.companion.client;
+
+import com.example.companion.CompanionEntity;
+import com.example.companion.CompanionMod;
+import com.example.companion.SpicyPose;
+import java.util.List;
+import javax.annotation.Nullable;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.world.entity.Pose;
+import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.event.TickEvent.PlayerTickEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.common.Mod;
+
+/**
+ * Client side of the lock. Only the local player is placed here; every other player arrives
+ * through the server's position updates.
+ */
+@Mod.EventBusSubscriber(modid = CompanionMod.MODID, value = Dist.CLIENT)
+public final class ClientPlayerLock {
+    private static boolean held;
+
+    private ClientPlayerLock() {
+    }
+
+    @SubscribeEvent
+    public static void onPlayerTick(PlayerTickEvent.Post event) {
+        if (!(event.player instanceof LocalPlayer player)) return;
+
+        CompanionEntity companion = find(player);
+        if (companion == null) {
+            // The server sets the pose as well, but the local player's own tick overwrites it first.
+            if (held) {
+                held = false;
+                player.setPose(Pose.STANDING);
+            }
+            return;
+        }
+        held = true;
+        SpicyPose.apply(player, companion, companion.getPosition(), companion.getLockTick(),
+                companion.getClimaxIntensity());
+    }
+
+    @Nullable
+    private static CompanionEntity find(LocalPlayer player) {
+        List<CompanionEntity> near = player.level().getEntitiesOfClass(CompanionEntity.class,
+                player.getBoundingBox().inflate(4.0),
+                c -> c.isAlive() && c.getState().locksPlayer() && c.getPartnerId() == player.getId());
+        CompanionEntity best = null;
+        double bestDistance = Double.MAX_VALUE;
+        for (CompanionEntity candidate : near) {
+            double distance = candidate.distanceToSqr(player);
+            if (distance < bestDistance) {
+                best = candidate;
+                bestDistance = distance;
+            }
+        }
+        return best;
+    }
+}
