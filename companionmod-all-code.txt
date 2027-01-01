@@ -1,133 +1,375 @@
-COMPANION MOD - ALL CODE IN ONE FILE
-Minecraft 1.21.1, Forge 52.1.24, Java 21, official mappings. Mod id: companionmod
+COMPANION MOD - PATCH SET
 
-NOTES FOR AN AI EDITING THIS
-- Each file starts with a line "===== FILE: path =====". Reply with the full path and full new contents of every file you change.
-- Does not use GeckoLib. The model is an OBJ mesh drawn by CompanionRenderer and ObjModel; motion is code in CompanionRig.
-- Menu: CompanionMenuScreen (buttons) -> CompanionNetwork (packet) -> CompanionEntity.onMenuPress -> CompanionState -> CompanionRig.pose.
-- Resource file names must be lowercase.
-- The mesh (jenny_fixed.obj) and PNG textures are not in this text file. They are in companionmod-source.zip.
-- Build with: gradlew build   (the jar appears in build/libs)
+Paste this over companionmod-all-code.txt, push, and the build workflow applies it to
+companionmod-source.zip. Files not listed here are taken from the zip untouched.
 
+===== FILE: tools/apply_code.py =====
+"""Write the files in companionmod-all-code.txt into the unpacked source tree."""
+import pathlib
+import re
+import sys
 
-===== FILE: build.gradle =====
-// This is a minimal setup of a Forge mod workspace.
-// For complex examples (including AccessTransformers, Jar-in-Jar, and Mixin), see our examples repository.
-// https://github.com/MinecraftForge/MDKExamples
+root = pathlib.Path(sys.argv[1])
+text = pathlib.Path("companionmod-all-code.txt").read_text(encoding="utf-8")
+parts = re.split(r"^===== FILE: (.+?) =====[ \t]*$", text, flags=re.M)
 
-plugins {
-    id 'java'
-    id 'idea'
-    id 'eclipse'
-    id 'net.minecraftforge.gradle' version '[7.0.3,8)'
-}
+if len(parts) < 3:
+    sys.exit("no FILE sections found")
 
-version = '1.0.0'
-group = 'com.example.companion'
+written = 0
+for i in range(1, len(parts), 2):
+    relative = parts[i].strip()
+    body = parts[i + 1].strip("\n") + "\n"
+    target = root / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(body, encoding="utf-8")
+    written += 1
 
-// Mojang ships Java 21 to end users in 1.20.5+, so your mod should target Java 21.
-java.toolchain.languageVersion = JavaLanguageVersion.of(21)
-
-// Include generated resources
-sourceSets.main.resources { srcDir 'src/generated/resources' }
-
-minecraft {
-    mappings channel: 'official', version: '1.21.1'
-
-    runs {
-        configureEach {
-            workingDir = layout.projectDirectory.dir('run')
-
-            systemProperty 'forge.enabledGameTestNamespaces', 'companionmod'
-        }
-
-        register('client')
-
-        register('server') {
-            args '--nogui'
-        }
-
-        register('gameTestServer')
-
-        register('data') {
-            workingDir = layout.projectDirectory.dir('run-data')
-
-            args '--mod', 'companionmod', '--all', '--output', layout.projectDirectory.dir('src/generated/resources'), '--existing', layout.projectDirectory.dir('src/main/resources')
-        }
-    }
-}
-
-repositories {
-    minecraft.mavenizer(it) // In Kotlin, it = this
-    maven fg.forgeMaven
-    maven fg.minecraftLibsMaven
-    mavenCentral()
-}
-
-dependencies {
-    implementation minecraft.dependency('net.minecraftforge:forge:1.21.1-52.1.24')
-}
-
-tasks.withType(JavaCompile).configureEach {
-    // Use the UTF-8 charset for Java compilation
-    // This is done by default in Java 18+, but this ensures it no matter the Java or Gradle version
-    options.encoding = 'UTF-8'
-}
+print(f"wrote {written} files into {root}")
 
 
-===== FILE: settings.gradle =====
-plugins {
-    id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
-}
-
-rootProject.name = 'companionmod'
-
-
-===== FILE: gradle.properties =====
-org.gradle.caching=true
-org.gradle.parallel=true
-org.gradle.configureondemand=true
-
-org.gradle.configuration-cache=true
-org.gradle.configuration-cache.parallel=true
-org.gradle.configuration-cache.problems=warn
-
-net.minecraftforge.gradle.merge-source-sets=true
-
-
-===== FILE: gradle/wrapper/gradle-wrapper.properties =====
-distributionBase=GRADLE_USER_HOME
-distributionPath=wrapper/dists
-distributionUrl=https\://services.gradle.org/distributions/gradle-9.3.1-bin.zip
-validateDistributionUrl=true
-zipStoreBase=GRADLE_USER_HOME
-zipStorePath=wrapper/dists
-
-
-===== FILE: src/main/java/com/example/companion/AffectionTier.java =====
+===== FILE: src/main/java/com/example/companion/SpicyPosition.java =====
 package com.example.companion;
 
-/** Relationship tiers, lowest to highest. Affection is a per-player score from 0 to 100. */
-public enum AffectionTier {
-    STRANGER(0),
-    ACQUAINTANCE(20),
-    FRIEND(50),
-    PARTNER(80);
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.Pose;
 
-    public static final int MAX_AFFECTION = 100;
+/**
+ * A locked position, with all the geometry that ties the player to the companion.
+ *
+ * <p>All distances are in blocks, along the companion's own axes: {@code forward} is how far in
+ * front of her the player's pelvis sits (negative = behind her), {@code up} is the height above
+ * her feet. {@code depth} and {@code bob} are the amplitudes of the stroke, in the same axes.
+ *
+ * <p>{@code yawFlip} turns her round. The player's yaw is her yaw plus {@code yawFlip}, and her
+ * yaw is the player's plus the same value, so the pair always ends up facing the way the two poses
+ * expect.
+ */
+public enum SpicyPosition {
+    NONE(0.0, 0.0, 0.0, 0.0, 12, 0, Pose.STANDING),
+    /** She faces away on all fours, the player behind her. */
+    DOGGY(-0.86, 0.34, 0.55, 0.07, 14, 0, Pose.SWIMMING),
+    /** She lies on her back, the player over her, heads together. */
+    MISSIONARY(0.12, 0.78, 0.30, 0.11, 11, 180, Pose.SWIMMING),
+    /** She sits and faces the player, who straddles her lap. */
+    SITTING(0.50, 0.20, 0.24, 0.14, 9, 180, Pose.CROUCHING);
 
-    private final int threshold;
+    private static final float TWO_PI = (float) (Math.PI * 2);
+    private static final SpicyPosition[] VALUES = values();
 
-    AffectionTier(int threshold) {
-        this.threshold = threshold;
+    public final double forward;
+    public final double up;
+    public final double depth;
+    public final double bob;
+    public final int period;
+    public final float yawFlip;
+    public final Pose playerPose;
+
+    SpicyPosition(double forward, double up, double depth, double bob, int period, float yawFlip,
+                  Pose playerPose) {
+        this.forward = forward;
+        this.up = up;
+        this.depth = depth;
+        this.bob = bob;
+        this.period = period;
+        this.yawFlip = yawFlip;
+        this.playerPose = playerPose;
     }
 
-    public static AffectionTier of(int affection) {
-        AffectionTier result = STRANGER;
-        for (AffectionTier tier : values()) {
-            if (affection >= tier.threshold) result = tier;
+    public boolean isPosition() {
+        return this != NONE;
+    }
+
+    /**
+     * One stroke of this position's rhythm, in [-1, 1]. Positive pushes the player towards her.
+     * The climax shortens the stroke so the rhythm gets quicker.
+     */
+    public float wave(int tick, boolean climax) {
+        int length = climax ? Math.max(5, period * 2 / 3) : period;
+        float phase = (tick % length) / (float) length;
+        float s = Mth.sin(phase * TWO_PI);
+        // The second harmonic makes the push snap in and ease back out.
+        return s * 0.86F + Mth.sin(phase * TWO_PI * 2) * 0.14F;
+    }
+
+    public static SpicyPosition byId(int id) {
+        return id >= 0 && id < VALUES.length ? VALUES[id] : NONE;
+    }
+}
+
+
+===== FILE: src/main/java/com/example/companion/CompanionState.java =====
+package com.example.companion;
+
+/**
+ * Behaviour states. A state may interrupt another only if its priority is higher.
+ * durationTicks: 0 means the state has no timeout.
+ * maxPartnerDistance: the state is cancelled if its partner moves further away than this.
+ * position: the locked position this state holds the player in, or NONE.
+ */
+public enum CompanionState {
+    IDLE(0, 0, Double.MAX_VALUE, SpicyPosition.NONE),
+    SHY(40, 1, 12.0, SpicyPosition.NONE),
+    WAVE(40, 1, 12.0, SpicyPosition.NONE),
+    HAPPY(40, 2, 12.0, SpicyPosition.NONE),
+    DANCE(120, 2, 12.0, SpicyPosition.NONE),
+    HUG(60, 3, 3.0, SpicyPosition.NONE),
+    ANNOYED(60, 4, 32.0, SpicyPosition.NONE),
+    // Started from the menu. They last until stopped, interrupted, or the player leaves.
+    SWAY(0, 2, 12.0, SpicyPosition.NONE),
+    ARCH(0, 2, 12.0, SpicyPosition.NONE),
+    BREATHE(0, 2, 12.0, SpicyPosition.NONE),
+    // The locked positions. Priority 2 keeps greetings from breaking them up.
+    DOGGY(0, 2, 5.0, SpicyPosition.DOGGY),
+    MISSIONARY(0, 2, 5.0, SpicyPosition.MISSIONARY),
+    SITTING(0, 2, 5.0, SpicyPosition.SITTING),
+    /** Climax in whichever position is already held, then back to it. */
+    COMING(80, 3, 6.0, SpicyPosition.NONE);
+
+    private static final CompanionState[] VALUES = values();
+
+    public final int durationTicks;
+    public final int priority;
+    public final double maxPartnerDistance;
+    public final SpicyPosition position;
+
+    CompanionState(int durationTicks, int priority, double maxPartnerDistance, SpicyPosition position) {
+        this.durationTicks = durationTicks;
+        this.priority = priority;
+        this.maxPartnerDistance = maxPartnerDistance;
+        this.position = position;
+    }
+
+    public boolean canInterrupt(CompanionState current) {
+        return priority > current.priority;
+    }
+
+    /** True while the player is held in place against this companion. */
+    public boolean locksPlayer() {
+        return this == DOGGY || this == MISSIONARY || this == SITTING || this == COMING;
+    }
+
+    public static CompanionState byId(int id) {
+        return id >= 0 && id < VALUES.length ? VALUES[id] : IDLE;
+    }
+}
+
+
+===== FILE: src/main/java/com/example/companion/MenuAction.java =====
+package com.example.companion;
+
+import javax.annotation.Nullable;
+
+/**
+ * The buttons of the right-click menu, in order. Labels are in the lang file.
+ * category groups the buttons under a heading; a heading is drawn wherever it changes.
+ */
+public enum MenuAction {
+    GREET("greet", "actions", null),
+    WAVE("wave", "poses", CompanionState.WAVE),
+    SWAY("sway", "poses", CompanionState.SWAY),
+    ARCH("arch", "poses", CompanionState.ARCH),
+    BREATHE("breathe", "poses", CompanionState.BREATHE),
+    DOGGY("doggy", "spicy", CompanionState.DOGGY),
+    MISSIONARY("missionary", "spicy", CompanionState.MISSIONARY),
+    SITTING("sitting", "spicy", CompanionState.SITTING),
+    CLIMAX("climax", "spicy", CompanionState.COMING),
+    STOP("stop", "controls", CompanionState.IDLE);
+
+    public final String translationKey;
+    public final String category;
+    /** The state this button starts, or null for the affection-based greeting. */
+    @Nullable public final CompanionState state;
+
+    MenuAction(String name, String category, @Nullable CompanionState state) {
+        this.translationKey = "menu.companionmod." + name;
+        this.category = "menu.companionmod.category." + category;
+        this.state = state;
+    }
+}
+
+
+===== FILE: src/main/java/com/example/companion/SpicyPose.java =====
+package com.example.companion;
+
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * Puts the player where the chosen position needs them, and keeps them there.
+ *
+ * <p>Called from a tick event on both sides, so the client has already placed its own player
+ * before it reports that position to the server. Both sides run the same arithmetic on the same
+ * synced tick count, so the server's corrections stay at the phase difference between them
+ * instead of a whole stroke.
+ */
+public final class SpicyPose {
+    /** How far the whole body trembles during the climax, in blocks. */
+    private static final double SHAKE = 0.055;
+
+    private SpicyPose() {
+    }
+
+    /**
+     * @param tick      ticks since the position was taken
+     * @param intensity 0 to 1, how hard the climax is shaking right now
+     */
+    public static void apply(Player player, CompanionEntity companion, SpicyPosition position, int tick,
+                             float intensity) {
+        if (!position.isPosition()) return;
+
+        float wave = position.wave(tick, intensity > 0);
+        float yaw = companion.getYRot() * Mth.DEG_TO_RAD;
+        float forwardX = -Mth.sin(yaw);
+        float forwardZ = Mth.cos(yaw);
+
+        // The stroke runs along her facing, the bob drops the player as it goes in.
+        double along = position.forward + position.depth * wave;
+        double lift = position.up - position.bob * Math.max(0, wave);
+
+        // The climax adds a tremble across the stroke, and a bounce on top of it.
+        double shake = Math.sin(tick * (1.2 + 1.6 * intensity)) * SHAKE * intensity;
+        double across = Math.cos(yaw) * shake;
+
+        player.setPos(
+                companion.getX() + forwardX * along + across,
+                companion.getY() + lift + Math.abs(shake) * 0.5,
+                companion.getZ() + forwardZ * along - across);
+
+        player.setDeltaMovement(Vec3.ZERO);
+        player.fallDistance = 0;
+        float playerYaw = yaw * Mth.RAD_TO_DEG + position.yawFlip;
+        player.setYRot(playerYaw);
+        player.setYHeadRot(playerYaw);
+        player.setPose(position.playerPose);
+    }
+}
+
+
+===== FILE: src/main/java/com/example/companion/PlayerLockHandler.java =====
+package com.example.companion;
+
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import javax.annotation.Nullable;
+import net.minecraft.world.entity.Pose;
+import net.minecraft.world.entity.player.Player;
+import net.minecraftforge.event.TickEvent.PlayerTickEvent;
+import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.common.Mod;
+
+/** Server side of the position lock: holds the player in place, and stands them up again. */
+@Mod.EventBusSubscriber(modid = CompanionMod.MODID)
+public final class PlayerLockHandler {
+    private static final double SEARCH = 4.0;
+    private static final Set<UUID> HELD = new HashSet<>();
+
+    private PlayerLockHandler() {
+    }
+
+    @SubscribeEvent
+    public static void onPlayerTick(PlayerTickEvent.Post event) {
+        Player player = event.getEntity();
+        if (player.level().isClientSide) return;
+
+        CompanionEntity companion = find(player);
+        if (companion == null) {
+            if (HELD.remove(player.getUUID())) player.setPose(Pose.STANDING);
+            return;
         }
-        return result;
+        HELD.add(player.getUUID());
+        SpicyPose.apply(player, companion, companion.getPosition(), companion.getLockTick(),
+                companion.getClimaxIntensity());
+    }
+
+    @SubscribeEvent
+    public static void onLogout(PlayerEvent.PlayerLoggedOutEvent event) {
+        HELD.remove(event.getEntity().getUUID());
+    }
+
+    /** The nearest companion that is holding this player. */
+    @Nullable
+    private static CompanionEntity find(Player player) {
+        List<CompanionEntity> near = player.level().getEntitiesOfClass(CompanionEntity.class,
+                player.getBoundingBox().inflate(SEARCH),
+                c -> c.isAlive() && c.getState().locksPlayer() && c.getPartnerId() == player.getId());
+        CompanionEntity best = null;
+        double bestDistance = Double.MAX_VALUE;
+        for (CompanionEntity candidate : near) {
+            double distance = candidate.distanceToSqr(player);
+            if (distance < bestDistance) {
+                best = candidate;
+                bestDistance = distance;
+            }
+        }
+        return best;
+    }
+}
+
+
+===== FILE: src/main/java/com/example/companion/client/ClientPlayerLock.java =====
+package com.example.companion.client;
+
+import com.example.companion.CompanionEntity;
+import com.example.companion.CompanionMod;
+import com.example.companion.SpicyPose;
+import java.util.List;
+import javax.annotation.Nullable;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.world.entity.Pose;
+import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.event.TickEvent.PlayerTickEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.common.Mod;
+
+/**
+ * Client side of the lock. Only the local player is placed here; every other player arrives
+ * through the server's position updates.
+ */
+@Mod.EventBusSubscriber(modid = CompanionMod.MODID, value = Dist.CLIENT)
+public final class ClientPlayerLock {
+    private static boolean held;
+
+    private ClientPlayerLock() {
+    }
+
+    @SubscribeEvent
+    public static void onPlayerTick(PlayerTickEvent.Post event) {
+        if (!(event.getEntity() instanceof LocalPlayer player)) return;
+
+        CompanionEntity companion = find(player);
+        if (companion == null) {
+            // The server sets the pose as well, but the local player's own tick overwrites it first.
+            if (held) {
+                held = false;
+                player.setPose(Pose.STANDING);
+            }
+            return;
+        }
+        held = true;
+        SpicyPose.apply(player, companion, companion.getPosition(), companion.getLockTick(),
+                companion.getClimaxIntensity());
+    }
+
+    @Nullable
+    private static CompanionEntity find(LocalPlayer player) {
+        List<CompanionEntity> near = player.level().getEntitiesOfClass(CompanionEntity.class,
+                player.getBoundingBox().inflate(4.0),
+                c -> c.isAlive() && c.getState().locksPlayer() && c.getPartnerId() == player.getId());
+        CompanionEntity best = null;
+        double bestDistance = Double.MAX_VALUE;
+        for (CompanionEntity candidate : near) {
+            double distance = candidate.distanceToSqr(player);
+            if (distance < bestDistance) {
+                best = candidate;
+                bestDistance = distance;
+            }
+        }
+        return best;
     }
 }
 
@@ -154,6 +396,7 @@ import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
@@ -174,9 +417,16 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.ServerLevelAccessor;
+import net.minecraft.world.phys.Vec3;
 
 public class CompanionEntity extends Zombie {
     private static final EntityDataAccessor<Integer> STATE =
+            SynchedEntityData.defineId(CompanionEntity.class, EntityDataSerializers.INT);
+    /** The held position, or 0 for none. Stays set through the climax. */
+    private static final EntityDataAccessor<Integer> POSITION =
+            SynchedEntityData.defineId(CompanionEntity.class, EntityDataSerializers.INT);
+    /** Entity id of the player being held, or 0. */
+    private static final EntityDataAccessor<Integer> PARTNER_ID =
             SynchedEntityData.defineId(CompanionEntity.class, EntityDataSerializers.INT);
 
     private static final double GREET_RANGE = 6.0;
@@ -185,17 +435,33 @@ public class CompanionEntity extends Zombie {
     private static final int GIFT_COOLDOWN = 200;
     private static final int INTERACT_COOLDOWN = 1200;
 
+    /** Ticks into the climax at which it peaks. */
+    private static final int CLIMAX_PEAK = 24;
+    /** Ticks into the climax at which the burst stops. About two and a half seconds. */
+    private static final int CLIMAX_BURST_END = 74;
+
     // Server side
     private final Map<UUID, Integer> affection = new HashMap<>();
     private final Map<UUID, Long> nextGiftTime = new HashMap<>();
     private final Map<UUID, Long> nextInteractTime = new HashMap<>();
     private final Set<UUID> greeted = new HashSet<>();
     private int stateTicks;
+    private int lockTick;
+    private float lockedYaw;
+    @Nullable private Vec3 anchor;
+    @Nullable private CompanionState resumeState;
     @Nullable private Player partner;
 
     // Client side: how far each state's pose is blended in, from 0 to 1, now and last tick
     private final float[] poseAmount = new float[CompanionState.values().length];
     private final float[] poseAmountOld = new float[poseAmount.length];
+
+    // Client side: the held position, cross-fading from the previous one
+    private CompanionState lastState = CompanionState.IDLE;
+    private SpicyPosition shownPosition = SpicyPosition.NONE;
+    private SpicyPosition previousPosition = SpicyPosition.NONE;
+    private float positionBlend = 1;
+    private float positionBlendOld = 1;
 
     public CompanionEntity(EntityType<? extends CompanionEntity> type, Level level) {
         super(type, level);
@@ -205,6 +471,8 @@ public class CompanionEntity extends Zombie {
     protected void defineSynchedData(SynchedEntityData.Builder builder) {
         super.defineSynchedData(builder);
         builder.define(STATE, CompanionState.IDLE.ordinal());
+        builder.define(POSITION, SpicyPosition.NONE.ordinal());
+        builder.define(PARTNER_ID, 0);
     }
 
     /** Replaces the zombie goals entirely, so there is no attack behaviour. */
@@ -222,6 +490,27 @@ public class CompanionEntity extends Zombie {
         return CompanionState.byId(entityData.get(STATE));
     }
 
+    public SpicyPosition getPosition() {
+        return SpicyPosition.byId(entityData.get(POSITION));
+    }
+
+    public int getPartnerId() {
+        return entityData.get(PARTNER_ID);
+    }
+
+    /** Ticks since the current locked state began. Drives the stroke and the climax. */
+    public int getLockTick() {
+        return lockTick;
+    }
+
+    /** 0 to 1, how hard the climax is shaking right now. 0 when it is not running. */
+    public float getClimaxIntensity() {
+        if (getState() != CompanionState.COMING) return 0;
+        if (lockTick < CLIMAX_PEAK) return lockTick / (float) CLIMAX_PEAK;
+        if (lockTick < 50) return 1;
+        return Mth.clamp(1 - (lockTick - 50) / 30.0F, 0.25F, 1F);
+    }
+
     /** Returns true if the transition was accepted. */
     private boolean tryEnter(CompanionState next, Player player) {
         if (!next.canInterrupt(getState())) return false;
@@ -230,15 +519,57 @@ public class CompanionEntity extends Zombie {
     }
 
     private void enter(CompanionState next, Player player) {
+        if (next == CompanionState.COMING) {
+            CompanionState current = getState();
+            if (current.position.isPosition()) resumeState = current;
+        } else if (next.position.isPosition()) {
+            resumeState = null;
+            // Face the player, then turn as far round as this position wants.
+            lockedYaw = player.getYRot() + next.position.yawFlip;
+            anchor = new Vec3(getX(), getY(), getZ());
+            setYRot(lockedYaw);
+            yBodyRot = lockedYaw;
+            setYHeadRot(lockedYaw);
+            player.displayClientMessage(Component.translatable(
+                    "message.companionmod.position." + next.name().toLowerCase(java.util.Locale.ROOT),
+                    getDisplayName()), true);
+        }
+
+        if (next.position.isPosition()) entityData.set(POSITION, next.position.ordinal());
+        else if (next != CompanionState.COMING) entityData.set(POSITION, SpicyPosition.NONE.ordinal());
+
         partner = player;
+        entityData.set(PARTNER_ID, player.getId());
         stateTicks = next.durationTicks;
+        lockTick = 0;
         entityData.set(STATE, next.ordinal());
     }
 
     private void returnToIdle() {
+        boolean wasHeld = getState().locksPlayer();
+        Player held = partner;
         partner = null;
         stateTicks = 0;
+        lockTick = 0;
+        resumeState = null;
+        anchor = null;
+        entityData.set(PARTNER_ID, 0);
+        entityData.set(POSITION, SpicyPosition.NONE.ordinal());
         entityData.set(STATE, CompanionState.IDLE.ordinal());
+        if (wasHeld && held != null) {
+            held.displayClientMessage(Component.translatable(
+                    "message.companionmod.position.none", getDisplayName()), true);
+        }
+    }
+
+    /** After a timeout, go back to the position the climax interrupted, if it still applies. */
+    private void onTimeout(CompanionState state) {
+        if (state == CompanionState.COMING && resumeState != null && resumeState.position.isPosition()
+                && partner != null && distanceToSqr(partner) < Mth.square(state.maxPartnerDistance)) {
+            enter(resumeState, partner);
+        } else {
+            returnToIdle();
+        }
     }
 
     @Override
@@ -251,16 +582,80 @@ public class CompanionEntity extends Zombie {
                     || partner.level() != level()
                     || distanceToSqr(partner) > Mth.square(state.maxPartnerDistance);
             boolean timedOut = state.durationTicks > 0 && --stateTicks <= 0;
-            if (partnerGone || timedOut) {
+            if (partnerGone) {
                 returnToIdle();
-            } else {
-                getNavigation().stop();
-                getLookControl().setLookAt(partner, 30.0F, 30.0F);
+                state = getState();
+            } else if (timedOut) {
+                onTimeout(state);
+                state = getState();
             }
+        }
+
+        if (state.locksPlayer() && partner != null) {
+            hold();
+        } else if (state != CompanionState.IDLE) {
+            getNavigation().stop();
+            getLookControl().setLookAt(partner, 30.0F, 30.0F);
         }
 
         if (tickCount % 10 == 0) checkProximity();
     }
+
+    /** Keeps her planted and facing where the position needs, and runs the climax. */
+    private void hold() {
+        if (anchor != null) setPos(anchor.x, anchor.y, anchor.z);
+        setDeltaMovement(Vec3.ZERO);
+        getNavigation().stop();
+        setYRot(lockedYaw);
+        yBodyRot = lockedYaw;
+        setYHeadRot(lockedYaw);
+
+        if (getState() == CompanionState.COMING) tickClimax();
+        // Sneak to get up, once the pair has settled.
+        if (lockTick > 10 && partner != null && partner.isShiftKeyDown()) returnToIdle();
+    }
+
+    // ---- Climax -----------------------------------------------------------
+
+    private void tickClimax() {
+        if (lockTick == CLIMAX_PEAK) {
+            // The peak: a gasp, then the release.
+            voice(SoundEvents.PLAYER_HURT, 1.45F, 1.0F);
+            voice(SoundEvents.PLAYER_SWIM, 0.62F, 1.1F);
+        } else if (lockTick > 4 && lockTick < CLIMAX_BURST_END && lockTick % 9 == 0) {
+            // Short breaths all the way through, on a random pitch.
+            voice(random.nextBoolean() ? SoundEvents.PLAYER_HURT : SoundEvents.PLAYER_SWIM,
+                    0.62F + random.nextFloat() * 0.85F, 0.85F);
+        }
+        if (lockTick >= CLIMAX_PEAK && lockTick < CLIMAX_BURST_END) emitBurst();
+    }
+
+    private void emitBurst() {
+        if (!(level() instanceof ServerLevel server)) return;
+        Vec3 pelvis = pelvis();
+        for (int i = 0; i < 3; i++) {
+            server.sendParticles(
+                    random.nextBoolean() ? ParticleTypes.SNOWFLAKE : ParticleTypes.CLOUD,
+                    pelvis.x, pelvis.y, pelvis.z, 1, 0.10, 0.10, 0.10, 0.035);
+        }
+        if (lockTick % 2 == 0) {
+            server.sendParticles(ParticleTypes.SNOWFLAKE, pelvis.x, pelvis.y, pelvis.z,
+                    1, 0.18, 0.14, 0.18, 0.05);
+        }
+    }
+
+    /** Her pelvis in world space, pushed back a little when she is presenting. */
+    private Vec3 pelvis() {
+        float yaw = getYRot() * Mth.DEG_TO_RAD;
+        double back = getPosition() == SpicyPosition.DOGGY ? 0.20 : 0.0;
+        return new Vec3(getX() + Mth.sin(yaw) * back, getY(0.52), getZ() - Mth.cos(yaw) * back);
+    }
+
+    private void voice(SoundEvent sound, float pitch, float volume) {
+        level().playSound(null, getX(), getY(), getZ(), sound, SoundSource.PLAYERS, volume, pitch);
+    }
+
+    // ---- Interaction ------------------------------------------------------
 
     private void checkProximity() {
         greeted.removeIf(id -> {
@@ -283,8 +678,6 @@ public class CompanionEntity extends Zombie {
             }
         }
     }
-
-    // ---- Interaction ------------------------------------------------------
 
     @Override
     protected InteractionResult mobInteract(Player player, InteractionHand hand) {
@@ -313,6 +706,8 @@ public class CompanionEntity extends Zombie {
         if (action.state == null) {
             greet(player);
         } else if (getState() != CompanionState.ANNOYED) {
+            // The climax needs a position to finish in.
+            if (action == MenuAction.CLIMAX && !getPosition().isPosition()) return;
             // Buttons switch poses freely, regardless of priority.
             if (action.state == CompanionState.IDLE) returnToIdle();
             else enter(action.state, player);
@@ -417,12 +812,28 @@ public class CompanionEntity extends Zombie {
     @Override
     public void tick() {
         super.tick();
+        CompanionState state = getState();
+        if (state != lastState) {
+            lastState = state;
+            lockTick = 0; // both sides restart the stroke from the same phase
+        }
+        if (state.locksPlayer()) lockTick++;
+
         if (level().isClientSide) {
-            int current = getState().ordinal();
             for (int i = 0; i < poseAmount.length; i++) {
                 poseAmountOld[i] = poseAmount[i];
-                poseAmount[i] = Mth.approach(poseAmount[i], i == current ? 1 : 0, 0.1F);
+                poseAmount[i] = Mth.approach(poseAmount[i], i == state.ordinal() ? 1 : 0, 0.1F);
             }
+
+            positionBlendOld = positionBlend;
+            SpicyPosition current = state.locksPlayer() ? getPosition() : SpicyPosition.NONE;
+            if (current != shownPosition) {
+                previousPosition = shownPosition;
+                shownPosition = current;
+                positionBlend = 0;
+                positionBlendOld = 0;
+            }
+            positionBlend = Mth.approach(positionBlend, 1, 0.11F);
         }
     }
 
@@ -430,6 +841,21 @@ public class CompanionEntity extends Zombie {
     public float getPoseAmount(CompanionState state, float partialTick) {
         int i = state.ordinal();
         return Mth.lerp(partialTick, poseAmountOld[i], poseAmount[i]);
+    }
+
+    /** The held position that is fading in, or NONE. */
+    public SpicyPosition getShownPosition() {
+        return shownPosition;
+    }
+
+    /** The position that is fading out, or NONE. */
+    public SpicyPosition getPreviousPosition() {
+        return previousPosition;
+    }
+
+    /** 0 when the shown position is not laid in yet, 1 when it is fully on. */
+    public float getPositionBlend(float partialTick) {
+        return Mth.lerp(partialTick, positionBlendOld, positionBlend);
     }
 
     // ---- Disable zombie behaviour -----------------------------------------
@@ -461,221 +887,14 @@ public class CompanionEntity extends Zombie {
 }
 
 
-===== FILE: src/main/java/com/example/companion/CompanionMod.java =====
-package com.example.companion;
-
-import net.minecraft.world.entity.EntityType;
-import net.minecraft.world.entity.MobCategory;
-import net.minecraft.world.item.CreativeModeTabs;
-import net.minecraft.world.item.Item;
-import net.minecraftforge.common.ForgeSpawnEggItem;
-import net.minecraftforge.event.BuildCreativeModeTabContentsEvent;
-import net.minecraftforge.event.entity.EntityAttributeCreationEvent;
-import net.minecraftforge.eventbus.api.IEventBus;
-import net.minecraftforge.fml.common.Mod;
-import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
-import net.minecraftforge.registries.DeferredRegister;
-import net.minecraftforge.registries.ForgeRegistries;
-import net.minecraftforge.registries.RegistryObject;
-
-@Mod(CompanionMod.MODID)
-public class CompanionMod {
-    public static final String MODID = "companionmod";
-
-    private static final DeferredRegister<EntityType<?>> ENTITIES =
-            DeferredRegister.create(ForgeRegistries.ENTITY_TYPES, MODID);
-    private static final DeferredRegister<Item> ITEMS =
-            DeferredRegister.create(ForgeRegistries.ITEMS, MODID);
-
-    public static final RegistryObject<EntityType<CompanionEntity>> COMPANION =
-            ENTITIES.register("companion", () -> EntityType.Builder
-                    .<CompanionEntity>of(CompanionEntity::new, MobCategory.CREATURE)
-                    .sized(0.6F, 1.8F)
-                    .eyeHeight(1.62F)
-                    .clientTrackingRange(10)
-                    .build("companion"));
-
-    public static final RegistryObject<Item> COMPANION_EGG =
-            ITEMS.register("companion_spawn_egg", () -> new ForgeSpawnEggItem(
-                    COMPANION, 0xD98C4A, 0x5C8F5A, new Item.Properties()));
-
-    public CompanionMod(FMLJavaModLoadingContext context) {
-        IEventBus modBus = context.getModEventBus();
-        ENTITIES.register(modBus);
-        ITEMS.register(modBus);
-        CompanionNetwork.register();
-        modBus.addListener(this::registerAttributes);
-        modBus.addListener(this::addToCreativeTab);
-    }
-
-    private void registerAttributes(EntityAttributeCreationEvent event) {
-        event.put(COMPANION.get(), CompanionEntity.createAttributes().build());
-    }
-
-    private void addToCreativeTab(BuildCreativeModeTabContentsEvent event) {
-        if (event.getTabKey() == CreativeModeTabs.SPAWN_EGGS) {
-            event.accept(COMPANION_EGG.get());
-        }
-    }
-}
-
-
-===== FILE: src/main/java/com/example/companion/CompanionNetwork.java =====
-package com.example.companion;
-
-import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.level.ServerPlayer;
-import net.minecraftforge.event.network.CustomPayloadEvent;
-import net.minecraftforge.network.ChannelBuilder;
-import net.minecraftforge.network.NetworkDirection;
-import net.minecraftforge.network.PacketDistributor;
-import net.minecraftforge.network.SimpleChannel;
-
-/** Tells the server which menu button was pressed, so every player sees the result. */
-public final class CompanionNetwork {
-    /** Extra reach, in blocks, before the menu closes and the server ignores presses. */
-    public static final double MENU_REACH = 4.0;
-
-    private static final SimpleChannel CHANNEL = ChannelBuilder
-            .named(ResourceLocation.fromNamespaceAndPath(CompanionMod.MODID, "main"))
-            .networkProtocolVersion(1)
-            .simpleChannel();
-
-    private record MenuPress(int entityId, MenuAction action) {
-        MenuPress(FriendlyByteBuf buffer) {
-            this(buffer.readVarInt(), buffer.readEnum(MenuAction.class));
-        }
-
-        void write(FriendlyByteBuf buffer) {
-            buffer.writeVarInt(entityId);
-            buffer.writeEnum(action);
-        }
-    }
-
-    private CompanionNetwork() {
-    }
-
-    /** Called once from the mod constructor. */
-    static void register() {
-        CHANNEL.messageBuilder(MenuPress.class, NetworkDirection.PLAY_TO_SERVER)
-                .encoder(MenuPress::write)
-                .decoder(MenuPress::new)
-                .consumerMainThread(CompanionNetwork::handle)
-                .add();
-    }
-
-    public static void sendMenuPress(CompanionEntity companion, MenuAction action) {
-        CHANNEL.send(new MenuPress(companion.getId(), action), PacketDistributor.SERVER.noArg());
-    }
-
-    private static void handle(MenuPress press, CustomPayloadEvent.Context context) {
-        ServerPlayer player = context.getSender();
-        // Never trust the client: check that the target is a living companion within reach.
-        if (player != null && !player.isSpectator()
-                && player.level().getEntity(press.entityId) instanceof CompanionEntity companion
-                && companion.isAlive() && player.canInteractWithEntity(companion, MENU_REACH)) {
-            companion.onMenuPress(player, press.action);
-        }
-    }
-}
-
-
-===== FILE: src/main/java/com/example/companion/CompanionState.java =====
-package com.example.companion;
-
-/**
- * Behaviour states. A state may interrupt another only if its priority is higher.
- * durationTicks: 0 means the state has no timeout.
- * maxPartnerDistance: the state is cancelled if its partner moves further away than this.
- */
-public enum CompanionState {
-    IDLE(0, 0, Double.MAX_VALUE),
-    SHY(40, 1, 12.0),
-    WAVE(40, 1, 12.0),
-    HAPPY(40, 2, 12.0),
-    DANCE(120, 2, 12.0),
-    HUG(60, 3, 3.0),
-    ANNOYED(60, 4, 32.0),
-    // Started from the menu. They last until stopped, interrupted, or the player leaves.
-    SWAY(0, 2, 12.0),
-    ARCH(0, 2, 12.0),
-    BREATHE(0, 2, 12.0);
-
-    private static final CompanionState[] VALUES = values();
-
-    public final int durationTicks;
-    public final int priority;
-    public final double maxPartnerDistance;
-
-    CompanionState(int durationTicks, int priority, double maxPartnerDistance) {
-        this.durationTicks = durationTicks;
-        this.priority = priority;
-        this.maxPartnerDistance = maxPartnerDistance;
-    }
-
-    public boolean canInterrupt(CompanionState current) {
-        return priority > current.priority;
-    }
-
-    public static CompanionState byId(int id) {
-        return id >= 0 && id < VALUES.length ? VALUES[id] : IDLE;
-    }
-}
-
-
-===== FILE: src/main/java/com/example/companion/MenuAction.java =====
-package com.example.companion;
-
-import javax.annotation.Nullable;
-
-/** The buttons of the right-click menu, in order. Labels are in the lang file. */
-public enum MenuAction {
-    GREET("greet", null),
-    WAVE("wave", CompanionState.WAVE),
-    SWAY("sway", CompanionState.SWAY),
-    ARCH("arch", CompanionState.ARCH),
-    BREATHE("breathe", CompanionState.BREATHE),
-    STOP("stop", CompanionState.IDLE);
-
-    public final String translationKey;
-    /** The state this button starts, or null for the affection-based greeting. */
-    @Nullable public final CompanionState state;
-
-    MenuAction(String name, @Nullable CompanionState state) {
-        this.translationKey = "menu.companionmod." + name;
-        this.state = state;
-    }
-}
-
-
-===== FILE: src/main/java/com/example/companion/client/ClientSetup.java =====
-package com.example.companion.client;
-
-import com.example.companion.CompanionMod;
-import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.eventbus.api.SubscribeEvent;
-import net.minecraftforge.fml.common.Mod;
-import net.minecraftforge.client.event.EntityRenderersEvent;
-
-@Mod.EventBusSubscriber(modid = CompanionMod.MODID, bus = Mod.EventBusSubscriber.Bus.MOD, value = Dist.CLIENT)
-public final class ClientSetup {
-    private ClientSetup() {
-    }
-
-    @SubscribeEvent
-    public static void registerRenderers(EntityRenderersEvent.RegisterRenderers event) {
-        event.registerEntityRenderer(CompanionMod.COMPANION.get(), CompanionRenderer::new);
-    }
-}
-
-
 ===== FILE: src/main/java/com/example/companion/client/CompanionMenuScreen.java =====
 package com.example.companion.client;
 
 import com.example.companion.CompanionEntity;
 import com.example.companion.CompanionNetwork;
 import com.example.companion.MenuAction;
+import java.util.ArrayList;
+import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
@@ -684,12 +903,18 @@ import net.minecraft.network.chat.Component;
 
 /** A column of buttons on the right, leaving the companion visible. */
 public class CompanionMenuScreen extends Screen {
-    private static final int BUTTON_WIDTH = 100;
-    private static final int BUTTON_HEIGHT = 20;
-    private static final int SPACING = 24;
-    private static final int MARGIN = 20;
+    private static final int BUTTON_WIDTH = 110;
+    private static final int BUTTON_HEIGHT = 16;
+    private static final int SPACING = 18;
+    private static final int HEADER_HEIGHT = 11;
+    private static final int MARGIN = 16;
+    private static final int HEADER_COLOUR = 0xFFD37F;
+
+    private record Header(String key, int y) {
+    }
 
     private final CompanionEntity companion;
+    private final List<Header> headers = new ArrayList<>();
 
     private CompanionMenuScreen(CompanionEntity companion) {
         super(companion.getDisplayName());
@@ -704,14 +929,35 @@ public class CompanionMenuScreen extends Screen {
         return width - BUTTON_WIDTH - MARGIN;
     }
 
+    /** Height the whole column needs, headings included. */
+    private static int total() {
+        int height = 0;
+        String last = null;
+        for (MenuAction action : MenuAction.values()) {
+            if (!action.category.equals(last)) {
+                last = action.category;
+                height += HEADER_HEIGHT;
+            }
+            height += SPACING;
+        }
+        return height;
+    }
+
     private int top() {
-        return (height - MenuAction.values().length * SPACING) / 2;
+        return Math.max(6, (height - total()) / 2);
     }
 
     @Override
     protected void init() {
+        headers.clear();
         int y = top();
+        String last = null;
         for (MenuAction action : MenuAction.values()) {
+            if (!action.category.equals(last)) {
+                last = action.category;
+                headers.add(new Header(action.category, y));
+                y += HEADER_HEIGHT;
+            }
             addRenderableWidget(Button.builder(Component.translatable(action.translationKey),
                             button -> CompanionNetwork.sendMenuPress(companion, action))
                     .bounds(left(), y, BUTTON_WIDTH, BUTTON_HEIGHT)
@@ -731,7 +977,11 @@ public class CompanionMenuScreen extends Screen {
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         super.render(graphics, mouseX, mouseY, partialTick);
-        graphics.drawCenteredString(font, title, left() + BUTTON_WIDTH / 2, top() - 14, 0xFFFFFF);
+        graphics.drawCenteredString(font, title, left() + BUTTON_WIDTH / 2, top() - 13, 0xFFFFFF);
+        for (Header header : headers) {
+            graphics.drawString(font, Component.translatable(header.key), left(), header.y + 2,
+                    HEADER_COLOUR, false);
+        }
     }
 
     /** No dimming or blur, so the animation stays clear. */
@@ -752,6 +1002,7 @@ package com.example.companion.client;
 import com.example.companion.CompanionEntity;
 import com.example.companion.CompanionMod;
 import com.example.companion.CompanionState;
+import com.example.companion.SpicyPosition;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
 import net.minecraft.client.renderer.MultiBufferSource;
@@ -770,6 +1021,10 @@ public class CompanionRenderer extends EntityRenderer<CompanionEntity> {
     private static final String TEXTURE_FOLDER = "textures/entity/companion/";
     /** In blocks. The mesh is scaled to this height, whatever units it was exported in. */
     private static final float HEIGHT = 1.8F;
+    /** How far the mesh itself lunges along the stroke, in blocks. */
+    private static final float BODY_LUNGE = 0.35F;
+    /** How far the mesh trembles during the climax, in blocks. */
+    private static final float BODY_SHAKE = 0.09F;
 
     private final CompanionRig rig = new CompanionRig();
     private final ObjModel model;
@@ -787,34 +1042,70 @@ public class CompanionRenderer extends EntityRenderer<CompanionEntity> {
     public void render(CompanionEntity entity, float entityYaw, float partialTick, PoseStack poseStack,
                        MultiBufferSource buffers, int packedLight) {
         if (!entity.isInvisible()) {
-            poseStack.pushPose();
             // The mesh faces +Z, which is where an entity with yaw 0 looks.
             float bodyYaw = Mth.rotLerp(partialTick, entity.yBodyRotO, entity.yBodyRot);
-            poseStack.mulPose(Axis.YP.rotationDegrees(-bodyYaw));
-            if (entity.deathTime > 0) {
-                float fall = Mth.sqrt((entity.deathTime + partialTick - 1) / 20 * 1.6F);
-                poseStack.mulPose(Axis.ZP.rotationDegrees(Math.min(fall, 1) * 90));
-            }
-            poseStack.scale(scale, scale, scale);
-            poseStack.translate(0, -model.minY, 0);
+            float headYaw = Mth.wrapDegrees(
+                    Mth.rotLerp(partialTick, entity.yHeadRotO, entity.yHeadRot) - bodyYaw);
+            float headPitch = entity.getViewXRot(partialTick);
+            float wave = entity.getPoseAmount(CompanionState.WAVE, partialTick);
+            float sway = entity.getPoseAmount(CompanionState.SWAY, partialTick);
+            float arch = entity.getPoseAmount(CompanionState.ARCH, partialTick);
+            float breathe = entity.getPoseAmount(CompanionState.BREATHE, partialTick);
+            float blend = entity.getPositionBlend(partialTick);
+            SpicyPosition shown = entity.getShownPosition();
+            SpicyPosition previous = entity.getPreviousPosition();
 
-            boolean alive = entity.isAlive();
-            float headYaw = Mth.wrapDegrees(Mth.rotLerp(partialTick, entity.yHeadRotO, entity.yHeadRot) - bodyYaw);
-            Matrix4f[] bones = rig.pose(
-                    entity.walkAnimation.position(partialTick),
-                    alive ? Math.min(entity.walkAnimation.speed(partialTick), 1) : 0,
-                    headYaw * Mth.DEG_TO_RAD,
-                    entity.getViewXRot(partialTick) * Mth.DEG_TO_RAD,
-                    entity.getPoseAmount(CompanionState.WAVE, partialTick),
-                    entity.getPoseAmount(CompanionState.SWAY, partialTick),
-                    entity.getPoseAmount(CompanionState.ARCH, partialTick),
-                    entity.getPoseAmount(CompanionState.BREATHE, partialTick),
-                    entity.tickCount + partialTick);
-            model.render(poseStack.last(), buffers, bones, packedLight,
-                    LivingEntityRenderer.getOverlayCoords(entity, 0)); // red flash when hurt
-            poseStack.popPose();
+            // A held position fades in over the standing pose; the pose it replaced fades out.
+            if (shown != SpicyPosition.NONE) {
+                if (blend < 1 && previous != SpicyPosition.NONE) {
+                    draw(entity, partialTick, poseStack, buffers, packedLight, bodyYaw, headYaw, headPitch,
+                            wave, sway, arch, breathe, previous, 1 - blend);
+                }
+                draw(entity, partialTick, poseStack, buffers, packedLight, bodyYaw, headYaw, headPitch,
+                        wave, sway, arch, breathe, shown, blend);
+            } else if (previous != SpicyPosition.NONE && blend < 1) {
+                draw(entity, partialTick, poseStack, buffers, packedLight, bodyYaw, headYaw, headPitch,
+                        wave, sway, arch, breathe, previous, 1 - blend);
+            }
         }
         super.render(entity, entityYaw, partialTick, poseStack, buffers, packedLight); // name tag
+    }
+
+    /** One pass of the mesh, in the given position at the given strength. */
+    private void draw(CompanionEntity entity, float partialTick, PoseStack poseStack,
+                      MultiBufferSource buffers, int packedLight, float bodyYaw, float headYaw,
+                      float headPitch, float wave, float sway, float arch, float breathe,
+                      SpicyPosition position, float weight) {
+        poseStack.pushPose();
+        poseStack.mulPose(Axis.YP.rotationDegrees(-bodyYaw));
+        if (entity.deathTime > 0) {
+            float fall = Mth.sqrt((entity.deathTime + partialTick - 1) / 20 * 1.6F);
+            poseStack.mulPose(Axis.ZP.rotationDegrees(Math.min(fall, 1) * 90));
+        }
+        poseStack.scale(scale, scale, scale);
+        poseStack.translate(0, -model.minY, 0);
+
+        float climax = entity.getClimaxIntensity();
+        int tick = entity.getLockTick();
+        float stroke = position.wave(tick, climax > 0) * (climax > 0 ? 0.55F : 1);
+        float free = 1 - weight;
+        boolean alive = entity.isAlive();
+
+        Matrix4f[] bones = rig.pose(
+                entity.walkAnimation.position(partialTick),
+                alive ? Math.min(entity.walkAnimation.speed(partialTick), 1) : 0,
+                headYaw * Mth.DEG_TO_RAD,
+                headPitch * Mth.DEG_TO_RAD,
+                wave * free, sway * free, arch * free, breathe * free,
+                entity.tickCount + partialTick,
+                position.ordinal(),
+                (float) position.depth * stroke,
+                (float) position.bob * stroke,
+                (float) Math.sin(tick * (1.2 + 1.6 * climax)) * BODY_SHAKE * climax,
+                weight);
+        model.render(poseStack.last(), buffers, bones, packedLight,
+                LivingEntityRenderer.getOverlayCoords(entity, 0)); // red flash when hurt
+        poseStack.popPose();
     }
 
     /** Required by EntityRenderer, but unused: textures come from the MTL, one per material. */
@@ -849,6 +1140,26 @@ public final class CompanionRig implements ObjModel.Rig {
 
     /** How far the arms hang down from the T-pose. */
     private static final float ARM_DROP = 76 * Mth.DEG_TO_RAD;
+
+    private static final float PI_HALF = (float) (Math.PI / 2);
+    /** Mesh units per block, so held-position offsets can be given in blocks. */
+    private static final float UNITS_PER_BLOCK = 39.72F;
+
+    /**
+     * Skeleton angles for one held position, in radians, plus the body's world offset in mesh units.
+     * Everything here is blended in by the position's weight, so NONE is never asked for.
+     */
+    private record Base(float pitch, float roll, float lift, float spinePitch, float headPitch,
+                        float armSwing, float armDrop, float armBend, float armBendUp,
+                        float thighSwing, float knee, float spread) {
+    }
+
+    private static final Base DOGGY = new Base(
+            PI_HALF, 0, -12, 0.22F, -0.55F, 0, 1.45F, 0.45F, 0.35F, -0.55F, 1.15F, 0.18F);
+    private static final Base MISSIONARY = new Base(
+            PI_HALF, Mth.PI, -12, 0.10F, 0.15F, -0.35F, 1.20F, 0.55F, 0.30F, -0.75F, 1.45F, 0.45F);
+    private static final Base SITTING = new Base(
+            -0.24F, 0, -9, 0.10F, -0.10F, 0.50F, 1.30F, 0.25F, 0.20F, -1.50F, 0.95F, 0.45F);
 
     /** The chest without its breathing, so the arms and head are not stretched with it. */
     private final Matrix4f spine = new Matrix4f();
@@ -897,29 +1208,74 @@ public final class CompanionRig implements ObjModel.Rig {
      * @param arch         0 upright, 1 lower back arched
      * @param breathe      0 normal idle breathing, 1 deep breathing
      * @param age          entity age in ticks
+     * @param position     ordinal of a {@code SpicyPosition}, 0 for standing
+     * @param depth        how far into the stroke, in blocks
+     * @param bob          how far down the stroke has gone, in blocks
+     * @param shake        climax tremble, in mesh units
+     * @param weight       0 fully standing, 1 fully in the position
      */
     public Matrix4f[] pose(float walkPosition, float walkSpeed, float headYaw, float headPitch,
-                           float wave, float sway, float arch, float breathe, float age) {
-        poseSpine(blend(sway, 0, 1), blend(arch, 0, 1), blend(breathe, 0, 1), age, headYaw, headPitch);
+                           float wave, float sway, float arch, float breathe, float age,
+                           int position, float depth, float bob, float shake, float weight) {
+        Base b = switch (position) {
+            case 1 -> DOGGY;
+            case 2 -> MISSIONARY;
+            case 3 -> SITTING;
+            default -> null;
+        };
+        float w = b == null ? 0 : weight;
+        if (b == null) b = DOGGY;
 
         float phase = walkPosition * 0.6662F;
-        poseLeg(0, phase, walkSpeed);
-        poseLeg(LEFT, phase + Mth.PI, walkSpeed);
-        // Each arm swings with the opposite leg. Only the right arm waves.
-        poseArm(0, phase + Mth.PI, walkSpeed, blend(wave, 0, 1), age);
-        poseArm(LEFT, phase, walkSpeed, 0, age);
+        float armSway = Mth.sin(age * 0.067F) * 0.03F;
+        float waveFree = wave * (1 - w);
+
+        poseSpine(
+                Mth.lerp(w, 0, b.pitch),
+                Mth.lerp(w, 0, b.roll),
+                Mth.lerp(w, 0, b.lift) + bob * UNITS_PER_BLOCK * w,
+                shake * w,
+                depth * UNITS_PER_BLOCK * w,
+                Mth.lerp(w, 0, b.spinePitch),
+                Mth.lerp(w, headPitch, b.headPitch + headPitch * 0.5F),
+                sway, arch, breathe, age, headYaw);
+
+        // Each limb swings with the opposite one. Only the right arm waves.
+        poseLeg(0, Mth.lerp(w, -Mth.cos(phase) * 0.7F * walkSpeed, b.thighSwing),
+                Mth.lerp(w, Math.max(0, -Mth.sin(phase)) * 0.9F * walkSpeed, b.knee),
+                b.spread * w);
+        poseLeg(LEFT, Mth.lerp(w, -Mth.cos(phase + Mth.PI) * 0.7F * walkSpeed, b.thighSwing),
+                Mth.lerp(w, Math.max(0, -Mth.sin(phase + Mth.PI)) * 0.9F * walkSpeed, b.knee),
+                b.spread * w);
+        poseArm(0, Mth.lerp(w, -Mth.cos(phase + Mth.PI) * 0.6F * walkSpeed * (1 - waveFree), b.armSwing),
+                Mth.lerp(w, ARM_DROP + armSway, b.armDrop),
+                Mth.lerp(w, 0.15F + 0.35F * walkSpeed, b.armBend),
+                Mth.lerp(w, 0, b.armBendUp),
+                waveFree, age);
+        poseArm(LEFT, Mth.lerp(w, -Mth.cos(phase) * 0.6F * walkSpeed * (1 - waveFree), b.armSwing),
+                Mth.lerp(w, ARM_DROP + armSway, b.armDrop),
+                Mth.lerp(w, 0.15F + 0.35F * walkSpeed, b.armBend),
+                Mth.lerp(w, 0, b.armBendUp),
+                0, age);
         return bones;
     }
 
-    private void poseSpine(float sway, float arch, float breathe, float age, float headYaw, float headPitch) {
+    private void poseSpine(float pitch, float roll, float lift, float shake, float lunge,
+                           float spinePitch, float headPitch,
+                           float sway, float arch, float breathe, float age, float headYaw) {
         // Sway: the shoulders follow the hips late and lean the other way, which makes the S.
         float beat = age * 0.16F; // about two seconds per cycle
         float hipSway = Mth.sin(beat) * sway;
         float chestSway = Mth.sin(beat - 0.6F) * sway;
         float breath = Mth.sin(age * 0.08F) * (1 + 1.5F * breathe); // about four seconds per breath
 
-        bones[HIPS].translation(hipSway * 2.2F, PELVIS_Y, SPINE_Z)
-                .rotateX(0.12F * arch + 0.006F * breath)
+        // The world offset comes first, so the lift, lunge and tremble stay in world axes.
+        bones[HIPS].identity()
+                .translate(shake, lift + 0.006F * breath, lunge)
+                .rotateZ(roll)
+                .rotateX(pitch)
+                .translate(hipSway * 2.2F, PELVIS_Y, SPINE_Z)
+                .rotateX(0.12F * arch + 0.006F * breath + spinePitch)
                 .rotateZ(hipSway * 0.06F)
                 .translate(0, -PELVIS_Y, -SPINE_Z);
 
@@ -939,387 +1295,35 @@ public final class CompanionRig implements ObjModel.Rig {
                 .translate(0, -NECK_Y, 0);
     }
 
-    private void poseLeg(int side, float phase, float speed) {
+    private void poseLeg(int side, float swing, float knee, float spread) {
         float x = side == LEFT ? HIP_X : -HIP_X;
-        float swing = -Mth.cos(phase) * 0.7F * speed;
-        float knee = Math.max(0, -Mth.sin(phase)) * 0.9F * speed; // bends as the leg comes forward
+        float mirror = side == LEFT ? 1 : -1;
         // Hang the leg from the moved hip, leaning it back so the foot stays planted.
         bones[HIPS].transformPosition(x, HIP_Y, LEG_Z, hip);
-        Matrix4f leg = bones[LEG + side].translation(hip).rotateZ((x - hip.x) / HIP_Y).rotateX(swing)
+        Matrix4f leg = bones[LEG + side].translation(hip)
+                .rotateZ((x - hip.x) / HIP_Y + spread * mirror).rotateX(swing)
                 .translate(-x, -HIP_Y, -LEG_Z);
         bones[LEG + side + 1].set(leg).translate(x, KNEE_Y, LEG_Z).rotateX(knee)
                 .translate(-x, -KNEE_Y, -LEG_Z);
     }
 
-    private void poseArm(int side, float phase, float speed, float wave, float age) {
+    private void poseArm(int side, float swing, float drop, float bend, float bendUp,
+                         float wave, float age) {
         float mirror = side == LEFT ? 1 : -1;
         float shoulder = mirror * SHOULDER_X;
         float elbow = mirror * ELBOW_X;
-        float rest = 1 - wave;
 
-        float swing = -Mth.cos(phase) * 0.6F * speed * rest;
-        float sway = Mth.sin(age * 0.067F) * 0.03F;
-        float drop = Mth.lerp(wave, ARM_DROP + sway, -15 * Mth.DEG_TO_RAD);
-        float bendForward = (0.15F + 0.35F * speed) * rest;
-        float bendUp = (55 + 22 * Mth.sin(age * 0.6F)) * Mth.DEG_TO_RAD * wave;
-
+        // The drop has to come first: an arm in the T-pose points along X, so rotating it about X
+        // barely moves it. Dropped first, the swing is a real forward and back motion.
+        float bendUpWave = (55 + 22 * Mth.sin(age * 0.6F)) * Mth.DEG_TO_RAD * wave;
         Matrix4f arm = bones[ARM + side].set(spine).translate(shoulder, ARM_Y, ARM_Z)
-                .rotateX(swing).rotateZ(-mirror * drop)
+                .rotateZ(-mirror * drop).rotateX(swing)
                 .translate(-shoulder, -ARM_Y, -ARM_Z);
         bones[ARM + side + 1].set(arm).translate(elbow, ARM_Y, ARM_Z)
-                .rotateY(-mirror * bendForward).rotateZ(mirror * bendUp)
+                .rotateY(-mirror * bend).rotateZ(mirror * (bendUp + bendUpWave))
                 .translate(-elbow, -ARM_Y, -ARM_Z);
     }
 }
-
-
-===== FILE: src/main/java/com/example/companion/client/ObjModel.java =====
-package com.example.companion.client;
-
-import com.mojang.blaze3d.vertex.PoseStack;
-import com.mojang.blaze3d.vertex.VertexConsumer;
-import com.mojang.logging.LogUtils;
-import java.io.BufferedReader;
-import java.io.IOException;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import net.minecraft.client.renderer.MultiBufferSource;
-import net.minecraft.client.renderer.RenderType;
-import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.packs.resources.ResourceProvider;
-import org.joml.Matrix4f;
-import org.joml.Vector3f;
-import org.slf4j.Logger;
-
-/**
- * A Wavefront OBJ mesh with its MTL materials, deformed by the bones of a {@link Rig}.
- *
- * <p>The MTL is found through the OBJ's {@code mtllib} line, in the same folder as the OBJ.
- * {@code map_Kd} textures are looked up by file name in the texture folder given to {@link #load}.
- * File names are lowercased and spaces become underscores, because resource paths allow neither.
- */
-public final class ObjModel {
-    private static final Logger LOGGER = LogUtils.getLogger();
-    /** Used for materials without a map_Kd, so their Kd colour shows. */
-    private static final ResourceLocation WHITE =
-            ResourceLocation.withDefaultNamespace("textures/misc/white.png");
-    /** x, y, z, u, v, nx, ny, nz */
-    private static final int STRIDE = 8;
-
-    /** A vertex follows bone {@code from} at amount 0, bone {@code to} at 1, and a mix in between. */
-    public record Influence(int from, int to, float amount) {
-    }
-
-    @FunctionalInterface
-    public interface Rig {
-        /** Called once per vertex on load. A piece is a set of faces connected by shared vertices. */
-        Influence bind(Vector3f pieceCentre, Vector3f position);
-    }
-
-    /** Packed quads that share one material, and what moves each of their vertices. */
-    private record Part(Material material, RenderType renderType, float[] vertices, Influence[] influences) {
-    }
-
-    /** A face corner before packing: its position index and its STRIDE floats. */
-    private record Corner(int position, float[] data) {
-    }
-
-    private static final class Material {
-        ResourceLocation texture = WHITE;
-        float red = 1, green = 1, blue = 1, alpha = 1;
-    }
-
-    private final List<Part> parts;
-    public final float minY;
-    public final float maxY;
-
-    private ObjModel(List<Part> parts, float minY, float maxY) {
-        this.parts = parts;
-        this.minY = minY;
-        this.maxY = maxY;
-    }
-
-    // ---- Rendering --------------------------------------------------------
-
-    /** @param bones one matrix per bone of the rig, in the mesh's own units */
-    public void render(PoseStack.Pose pose, MultiBufferSource buffers, Matrix4f[] bones, int light, int overlay) {
-        Vector3f position = new Vector3f();
-        Vector3f normal = new Vector3f();
-        Vector3f other = new Vector3f();
-        for (Part part : parts) {
-            // Fetch the buffer per part: asking for another render type can finish the previous one.
-            VertexConsumer out = buffers.getBuffer(part.renderType);
-            Material m = part.material;
-            boolean textured = m.texture != WHITE;
-            // Exporters write a meaningless grey Kd next to a texture, so don't tint with it.
-            float r = textured ? 1 : m.red, g = textured ? 1 : m.green, b = textured ? 1 : m.blue;
-            float[] v = part.vertices;
-            for (int i = 0; i < v.length; i += STRIDE) {
-                Influence influence = part.influences[i / STRIDE];
-                Matrix4f from = bones[influence.from];
-                from.transformPosition(v[i], v[i + 1], v[i + 2], position);
-                from.transformDirection(v[i + 5], v[i + 6], v[i + 7], normal);
-                if (influence.amount > 0) {
-                    Matrix4f to = bones[influence.to];
-                    position.lerp(to.transformPosition(v[i], v[i + 1], v[i + 2], other), influence.amount);
-                    normal.lerp(to.transformDirection(v[i + 5], v[i + 6], v[i + 7], other), influence.amount)
-                            .normalize();
-                }
-                out.addVertex(pose, position.x, position.y, position.z)
-                        .setColor(r, g, b, m.alpha)
-                        .setUv(v[i + 3], v[i + 4])
-                        .setOverlay(overlay)
-                        .setLight(light)
-                        .setNormal(pose, normal.x, normal.y, normal.z);
-            }
-        }
-    }
-
-    // ---- OBJ --------------------------------------------------------------
-
-    /**
-     * @param obj           for example {@code companionmod:models/entity/jenny_fixed.obj}
-     * @param textureFolder for example {@code textures/entity/companion/}, in the OBJ's namespace
-     */
-    public static ObjModel load(ResourceProvider resources, ResourceLocation obj, String textureFolder, Rig rig) {
-        List<float[]> positions = new ArrayList<>();
-        List<float[]> uvs = new ArrayList<>();
-        List<float[]> normals = new ArrayList<>();
-        Map<String, Material> materials = new HashMap<>();
-        Map<String, List<Corner>> quads = new LinkedHashMap<>();
-        String material = "";
-        float minY = Float.POSITIVE_INFINITY;
-        float maxY = Float.NEGATIVE_INFINITY;
-        int lineNumber = 0;
-
-        try (BufferedReader reader = resources.openAsReader(obj)) {
-            for (String line; (line = reader.readLine()) != null; ) {
-                lineNumber++;
-                String[] split = line.strip().split("\\s+", 2);
-                if (split.length < 2) continue;
-                String args = split[1];
-                switch (split[0]) {
-                    case "v" -> {
-                        float[] position = floats(args, 3);
-                        positions.add(position);
-                        minY = Math.min(minY, position[1]);
-                        maxY = Math.max(maxY, position[1]);
-                    }
-                    case "vt" -> uvs.add(floats(args, 2));
-                    case "vn" -> normals.add(floats(args, 3));
-                    case "usemtl" -> material = args;
-                    case "mtllib" -> {
-                        String folder = obj.getPath().substring(0, obj.getPath().lastIndexOf('/') + 1);
-                        loadMaterials(resources, obj.withPath(folder + resourceName(args)),
-                                textureFolder, materials);
-                    }
-                    case "f" -> addFace(args.split("\\s+"), positions, uvs, normals,
-                            quads.computeIfAbsent(material, key -> new ArrayList<>()));
-                    default -> { }
-                }
-            }
-        } catch (IOException | RuntimeException e) {
-            throw new IllegalStateException("Could not load OBJ model " + obj + " (line " + lineNumber + ")", e);
-        }
-        if (quads.isEmpty()) throw new IllegalStateException("OBJ model " + obj + " has no faces");
-
-        Influence[] influences = bind(positions, quads.values(), rig);
-        List<Part> opaque = new ArrayList<>();
-        List<Part> translucent = new ArrayList<>();
-        quads.forEach((name, vertices) -> {
-            Material m = materials.get(name);
-            if (m == null) {
-                LOGGER.warn("{} uses material '{}', which its MTL does not define", obj, name);
-                m = new Material();
-            }
-            float[] packed = new float[vertices.size() * STRIDE];
-            Influence[] moves = new Influence[vertices.size()];
-            for (int i = 0; i < vertices.size(); i++) {
-                Corner corner = vertices.get(i);
-                System.arraycopy(corner.data, 0, packed, i * STRIDE, STRIDE);
-                moves[i] = influences[corner.position];
-            }
-            if (m.alpha < 1) {
-                translucent.add(new Part(m, RenderType.entityTranslucent(m.texture), packed, moves));
-            } else {
-                opaque.add(new Part(m, RenderType.entityCutoutNoCull(m.texture), packed, moves));
-            }
-        });
-        opaque.addAll(translucent); // translucent parts must draw last
-        LOGGER.info("Loaded {}: {} vertices, {} materials", obj, positions.size(), opaque.size());
-        return new ObjModel(List.copyOf(opaque), minY, maxY);
-    }
-
-    /** Finds the connected pieces of the mesh and asks the rig what moves each vertex. */
-    private static Influence[] bind(List<float[]> positions, Iterable<List<Corner>> quads, Rig rig) {
-        int[] parent = new int[positions.size()];
-        for (int i = 0; i < parent.length; i++) parent[i] = i;
-        for (List<Corner> corners : quads) {
-            for (int i = 0; i < corners.size(); i++) {
-                // Join every corner to the first corner of its quad.
-                parent[root(parent, corners.get(i).position)] = root(parent, corners.get(i - i % 4).position);
-            }
-        }
-
-        Map<Integer, Vector3f[]> bounds = new HashMap<>();
-        for (int i = 0; i < parent.length; i++) {
-            Vector3f position = new Vector3f(positions.get(i));
-            Vector3f[] box = bounds.computeIfAbsent(root(parent, i),
-                    key -> new Vector3f[] {new Vector3f(position), new Vector3f(position)});
-            box[0].min(position);
-            box[1].max(position);
-        }
-
-        Influence[] result = new Influence[parent.length];
-        for (int i = 0; i < parent.length; i++) {
-            Vector3f[] box = bounds.get(root(parent, i));
-            result[i] = rig.bind(new Vector3f(box[0]).add(box[1]).mul(0.5F), new Vector3f(positions.get(i)));
-        }
-        return result;
-    }
-
-    private static int root(int[] parent, int i) {
-        while (parent[i] != i) i = parent[i] = parent[parent[i]];
-        return i;
-    }
-
-    /** Entity render types draw quads: quads pass through, other polygons become a triangle fan. */
-    private static void addFace(String[] corners, List<float[]> positions, List<float[]> uvs,
-                                List<float[]> normals, List<Corner> out) {
-        Corner[] face = new Corner[corners.length];
-        boolean missingNormal = false;
-        for (int i = 0; i < corners.length; i++) {
-            String[] index = corners[i].split("/"); // v, v/vt, v//vn or v/vt/vn
-            int position = index(positions, index[0]);
-            float[] p = positions.get(position);
-            float[] uv = index.length > 1 && !index[1].isEmpty() ? uvs.get(index(uvs, index[1])) : new float[2];
-            float[] n = new float[3];
-            if (index.length > 2) n = normals.get(index(normals, index[2]));
-            else missingNormal = true;
-            // OBJ puts v = 0 at the bottom of the image, Minecraft at the top.
-            face[i] = new Corner(position, new float[] {p[0], p[1], p[2], uv[0], 1 - uv[1], n[0], n[1], n[2]});
-        }
-        if (missingNormal) {
-            Vector3f origin = new Vector3f(face[0].data);
-            Vector3f flat = new Vector3f(face[1].data).sub(origin)
-                    .cross(new Vector3f(face[2].data).sub(origin)).normalize();
-            for (Corner corner : face) {
-                corner.data[5] = flat.x;
-                corner.data[6] = flat.y;
-                corner.data[7] = flat.z;
-            }
-        }
-        if (face.length == 4) {
-            out.addAll(List.of(face));
-            return;
-        }
-        for (int i = 1; i < face.length - 1; i++) {
-            out.addAll(List.of(face[0], face[i], face[i + 1], face[i + 1]));
-        }
-    }
-
-    /** OBJ indices start at 1. Negative ones count back from the latest entry. */
-    private static int index(List<float[]> values, String index) {
-        int i = Integer.parseInt(index);
-        return i < 0 ? values.size() + i : i - 1;
-    }
-
-    // ---- MTL --------------------------------------------------------------
-
-    private static void loadMaterials(ResourceProvider resources, ResourceLocation mtl, String textureFolder,
-                                      Map<String, Material> out) throws IOException {
-        try (BufferedReader reader = resources.openAsReader(mtl)) {
-            Material current = new Material();
-            for (String line; (line = reader.readLine()) != null; ) {
-                String[] split = line.strip().split("\\s+", 2);
-                if (split.length < 2) continue;
-                String args = split[1];
-                switch (split[0]) {
-                    case "newmtl" -> out.put(args, current = new Material());
-                    case "Kd" -> {
-                        float[] colour = floats(args, 3);
-                        current.red = colour[0];
-                        current.green = colour[1];
-                        current.blue = colour[2];
-                    }
-                    case "d" -> current.alpha = floats(args, 1)[0];
-                    case "Tr" -> current.alpha = 1 - floats(args, 1)[0];
-                    case "map_Kd" -> {
-                        // Drop options such as "-s 1 1 1" before the file name.
-                        String file = args.replaceFirst("^(-[a-zA-Z]+(\\s+(-?[\\d.]+|on|off))*\\s+)+", "");
-                        current.texture = mtl.withPath(textureFolder + resourceName(file));
-                        if (resources.getResource(current.texture).isEmpty()) {
-                            LOGGER.warn("{} needs texture {}, which does not exist", mtl, current.texture);
-                        }
-                    }
-                    default -> { }
-                }
-            }
-        }
-    }
-
-    /** "C:\art\Jenny Belle.png" becomes "jenny_belle.png". */
-    private static String resourceName(String file) {
-        String name = file.substring(Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\')) + 1);
-        return name.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9._-]", "_");
-    }
-
-    private static float[] floats(String args, int count) {
-        String[] parts = args.split("\\s+");
-        float[] result = new float[count];
-        for (int i = 0; i < count; i++) result[i] = Float.parseFloat(parts[i]);
-        return result;
-    }
-}
-
-
-===== FILE: src/main/resources/META-INF/mods.toml =====
-# See https://docs.minecraftforge.net/en/1.21.x/gettingstarted/modfiles/#modstoml
-# There are lots of things you can do with the mods.toml, and not all fields are included with this MDK
-# References: https://github.com/MinecraftForge/MDKExamples
-
-modLoader="javafml"
-loaderVersion="[0,)"
-license="All Rights Reserved"
-#issueTrackerURL="https://github.com/MyOrganization/MyMod/" #optional
-#clientSideOnly=true #optional, default=false
-
-[[mods]]
-modId="companionmod"
-version="1.0.0"
-displayName="Companion Mod"
-#updateJSONURL="https://example.com/updates.json" #optional
-#displayURL="https://example.com/" #optional
-#logoFile="companionmod.png" #optional
-#credits="" #optional
-#displayTest="MATCH_VERSION" #optional, default=MATCH_VERSION when not clientSideOnly, else IGNORE_ALL_VERSION
-
-# Access Transformers
-# Optional, if not specified Forge will attempt to find the default META-INF/accesstransformer.cfg and silently continue if not found. May default to an empty list in a future MC.
-# If you specify AT path strings in this list, Forge will attempt to load each of them and throw errors for any that aren't found.
-# Specifying an empty list when your mod has no ATs is recommended to opt-out of the default for slightly better loading performance.
-#accessTransformers = []
-
-description='''A companion with an affection system and interactive animations.
-'''
-
-[[dependencies.companionmod]] #recommended
-    modId="forge"
-    mandatory=true
-    versionRange="[0,)"
-    ordering="NONE"
-    side="BOTH"
-
-[[dependencies.companionmod]] #recommended
-    modId="minecraft"
-    mandatory=true
-    versionRange="[1.21.1,1.22,)"
-    ordering="NONE"
-    side="BOTH"
 
 
 ===== FILE: src/main/resources/assets/companionmod/lang/en_us.json =====
@@ -1330,94 +1334,22 @@ description='''A companion with an affection system and interactive animations.
   "message.companionmod.tier.acquaintance": "%s now sees you as an acquaintance",
   "message.companionmod.tier.friend": "%s now sees you as a friend",
   "message.companionmod.tier.partner": "%s now sees you as a partner",
+  "message.companionmod.position.doggy": "%s gets down on all fours",
+  "message.companionmod.position.missionary": "%s lies back and pulls you over",
+  "message.companionmod.position.sitting": "%s sits down and pulls you into her lap",
+  "message.companionmod.position.none": "%s gets up",
+  "menu.companionmod.category.actions": "Actions",
+  "menu.companionmod.category.poses": "Poses",
+  "menu.companionmod.category.spicy": "Spicy",
+  "menu.companionmod.category.controls": "Controls",
   "menu.companionmod.greet": "Say hi",
   "menu.companionmod.wave": "Wave",
   "menu.companionmod.sway": "Sway",
   "menu.companionmod.arch": "Arch",
   "menu.companionmod.breathe": "Breathe",
+  "menu.companionmod.doggy": "Doggy",
+  "menu.companionmod.missionary": "Missionary",
+  "menu.companionmod.sitting": "Sitting",
+  "menu.companionmod.climax": "Finish",
   "menu.companionmod.stop": "Stop"
-}
-
-
-===== FILE: src/main/resources/assets/companionmod/models/entity/jenny_fixed.mtl =====
-# Blender 5.3.0 MTL File: 'Jenny_fixed.blend'
-# www.blender.org
-
-newmtl 3
-Ns 360.000000
-Ka 1.000000 1.000000 1.000000
-Kd 0.800000 0.800000 0.800000
-Ks 0.500000 0.500000 0.500000
-Ke 0.000000 0.000000 0.000000
-Ni 1.000000
-d 1.000000
-illum 2
-map_Kd 3.png
-
-newmtl Blush
-Ns 360.000000
-Ka 1.000000 1.000000 1.000000
-Kd 0.800000 0.800000 0.800000
-Ks 0.500000 0.500000 0.500000
-Ke 0.000000 0.000000 0.000000
-Ni 1.000000
-d 0.800000
-illum 9
-map_Kd blush.png
-
-newmtl Jenny_Belle
-Ns 360.000000
-Ka 1.000000 1.000000 1.000000
-Kd 0.800000 0.800000 0.800000
-Ks 0.500000 0.500000 0.500000
-Ke 0.000000 0.000000 0.000000
-Ni 1.000000
-d 1.000000
-illum 2
-map_Kd jenny_belle.png
-
-newmtl Jenny_Belle.001
-Ns 360.000000
-Ka 1.000000 1.000000 1.000000
-Kd 0.800000 0.800000 0.800000
-Ks 0.500000 0.500000 0.500000
-Ke 0.000000 0.000000 0.000000
-Ni 1.000000
-d 1.000000
-illum 2
-map_Kd jenny_belle.png
-
-newmtl Slirp
-Ns 360.000000
-Ka 1.000000 1.000000 1.000000
-Kd 0.800000 0.800000 0.800000
-Ks 0.500000 0.500000 0.500000
-Ke 0.000000 0.000000 0.000000
-Ni 1.000000
-d 1.000000
-illum 2
-map_Kd slirp.png
-
-newmtl Smile
-Ns 360.000000
-Ka 1.000000 1.000000 1.000000
-Kd 0.800000 0.800000 0.800000
-Ks 0.500000 0.500000 0.500000
-Ke 0.000000 0.000000 0.000000
-Ni 1.000000
-d 1.000000
-illum 2
-map_Kd smile.png
-
-
-===== FILE: src/main/resources/assets/companionmod/models/item/companion_spawn_egg.json =====
-{ "parent": "minecraft:item/template_spawn_egg" }
-
-
-===== FILE: src/main/resources/pack.mcmeta =====
-{
-  "pack": {
-    "description": "Companion Mod resources",
-    "pack_format": 34
-  }
 }
