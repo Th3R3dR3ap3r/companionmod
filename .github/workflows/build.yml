@@ -1,0 +1,38 @@
+name: Build mod
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # Start from the full project zip, then put any edited files
+      # from the repo's src folder on top of it.
+      - name: Unpack project
+        run: |
+          unzip -q companionmod-source.zip
+          if [ -d src ]; then cp -r src/. CompanionMod/src/; fi
+
+      - name: Build
+        working-directory: CompanionMod
+        run: sh ./gradlew build --console=plain
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: companionmod
+          path: CompanionMod/build/libs/*.jar
+          if-no-files-found: error
